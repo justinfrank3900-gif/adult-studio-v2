@@ -24,8 +24,9 @@ import { Area, Empty, Field, Grid, Row, Says, Tile, Working } from './parts';
 import { BringIn, LessonEditor, LessonView } from './Lesson';
 import { minutesOf, type Block } from '@/lib/blocks';
 import { outlineFrom } from '@/lib/outline';
+import ReadCourse from './ReadCourse';
 import {
-  addCourse, addLesson, addModule, buildCourseFromDocument,
+  addCourse, addLesson, addModule, buildCourseFromDocument, designIt, shootCover,
   loadCourse, loadCourses, removeCourse,
   removeLesson, removeModule, saveCourse, saveLesson, saveModule, shapeIt,
   swapOrder, writeIt,
@@ -271,6 +272,9 @@ function CourseSheet({ course, onBack, onChanged }: {
   const [says, setSays] = useState<string | null>(null);
   const [ok, setOk] = useState<string | null>(null);
   const [confirmShape, setConfirmShape] = useState(false);
+  const [title, setTitle] = useState(course.title);
+  const [reading, setReading] = useState(false);
+  const [step, setStep] = useState('');
 
   const reload = useCallback(async () => {
     try {
@@ -307,6 +311,71 @@ function CourseSheet({ course, onBack, onChanged }: {
     } finally { setBusy(null); }
   };
 
+  /* ---------------------------------------------------------- the polish
+   *
+   * "now I need to see it and make it polish with graphic design."
+   *
+   * Two different jobs wearing one word. SEEING it is a reading view -
+   * cover, contents, straight through, printable. POLISH is the layout
+   * inside each lesson: a document that came out of a Doc is all
+   * paragraphs, so nothing in it carries any weight.
+   *
+   * Run over every written lesson at once because doing it one at a time
+   * is twelve presses and a lost afternoon, and because the point of it
+   * is how the WHOLE thing reads.
+   */
+  const designAll = async () => {
+    const written = lessons.filter((l) => l.blocks.length > 0);
+    if (!written.length) { setSays('Nothing is written yet, so there is nothing to lay out.'); return; }
+    setBusy('design'); setSays(null); setOk(null);
+    let done = 0;
+    let kept = 0;
+    try {
+      for (const l of written) {
+        setStep(`Laying out ${done + 1} of ${written.length}`);
+        try {
+          const got = await designIt(l.id);
+          await saveLesson(l.id, { blocks: got.blocks });
+          kept++;
+        } catch {
+          /* One lesson the model will not shape is one lesson left as it
+           * was. It is still readable; it is just still flat. */
+        }
+        done++;
+      }
+      await reload();
+      setOk(
+        kept === written.length
+          ? `All ${kept} laid out - headings, the line that matters set large, lists as steps, warnings in boxes.`
+          : `${kept} of ${written.length} laid out. The rest were left exactly as they were.`,
+      );
+    } catch (e) {
+      setSays(e instanceof Error ? e.message : 'The layout could not be done.');
+    } finally { setBusy(null); setStep(''); }
+  };
+
+  const cover = async () => {
+    setBusy('cover'); setSays(null); setOk(null);
+    try {
+      await shootCover(course.id);
+      await onChanged();
+      setOk('Cover drawn. It is on the course and on the front of the reading view.');
+    } catch (e) {
+      setSays(e instanceof Error ? e.message : 'The cover could not be drawn.');
+    } finally { setBusy(null); }
+  };
+
+  const rename = async () => {
+    setBusy('name'); setSays(null); setOk(null);
+    try {
+      await saveCourse(course.id, { title: title.trim() });
+      await onChanged();
+      setOk('Renamed.');
+    } catch (e) {
+      setSays(e instanceof Error ? e.message : 'That could not be saved.');
+    } finally { setBusy(null); }
+  };
+
   const lesson = lessons.find((l) => l.id === openLesson) || null;
   if (lesson) {
     const mod = modules.find((m) => m.id === lesson.module_id);
@@ -321,12 +390,32 @@ function CourseSheet({ course, onBack, onChanged }: {
     );
   }
 
+  if (reading) {
+    return (
+      <ReadCourse
+        course={course}
+        modules={modules}
+        lessons={lessons}
+        onBack={() => setReading(false)}
+      />
+    );
+  }
+
   const totalLessons = lessons.length;
   const written = lessons.filter((l) => l.blocks.length > 0).length;
 
   return (
     <>
-      <Row><Btn kind="quiet" onClick={onBack}>All courses</Btn></Row>
+      <Row>
+        <Btn kind="quiet" onClick={onBack}>All courses</Btn>
+        <Btn kind="gold" onClick={() => setReading(true)} disabled={!modules.length}>Read it</Btn>
+        <Btn onClick={designAll} disabled={busy !== null || !written}>
+          {busy === 'design' ? step || 'Laying it out' : 'Make it look designed'}
+        </Btn>
+        <Btn onClick={cover} disabled={busy !== null}>
+          {busy === 'cover' ? 'Drawing it' : course.cover_url ? 'Draw a new cover' : 'Draw a cover'}
+        </Btn>
+      </Row>
       <div style={{ marginTop: 14 }}>
         <Eyebrow>Course</Eyebrow>
         <Title lead={course.title} />
@@ -338,6 +427,16 @@ function CourseSheet({ course, onBack, onChanged }: {
       </div>
 
       <Panel style={{ marginBottom: 20 }}>
+        <div style={{ marginBottom: 16 }}>
+          <Field label="What it is called" value={title} onChange={setTitle} />
+          {title.trim() !== course.title ? (
+            <div style={{ marginTop: 10 }}>
+              <Btn onClick={rename} disabled={busy !== null || !title.trim()}>
+                {busy === 'name' ? 'Saving' : 'Save the name'}
+              </Btn>
+            </div>
+          ) : null}
+        </div>
         <Area
           label="What the course is"
           value={about}

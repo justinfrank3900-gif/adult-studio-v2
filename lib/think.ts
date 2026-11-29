@@ -191,3 +191,45 @@ export async function writeLesson(opts: {
   }
   return body.blocks;
 }
+
+/**
+ * The same writing, in the right shapes.
+ *
+ * A document imported from a Doc or a Sheet arrives as one shape:
+ * paragraphs. All of it is text, so all of it looks the same, so none of
+ * it carries any weight - the line that matters reads exactly like the
+ * line that does not.
+ *
+ * This changes the SHAPE and nothing else. The model is told, in as many
+ * words, that writing a sentence is the one thing it must not do: a
+ * course that quietly grows paragraphs nobody wrote is a course he cannot
+ * stand behind.
+ */
+export async function designLesson(title: string, asText: string): Promise<unknown[]> {
+  const raw = await chat([
+    {
+      role: 'system',
+      content:
+        'You lay out writing that already exists. You answer with JSON only: {"blocks":[...]}. '
+        + 'Each block is one of: {"type":"heading","text":string,"level":2|3}, {"type":"text","text":string}, '
+        + '{"type":"pull","text":string}, {"type":"note","text":string,"tone":"warn"|"plain"}, '
+        + '{"type":"steps","items":[string]}, {"type":"table","head":[string],"rows":[[string]]}. '
+        + 'YOU DO NOT WRITE. Every sentence in your answer must already be in what you were given, word for word. '
+        + 'You may split a long paragraph between blocks, and you may drop a line that is only a list marker. '
+        + 'You may NOT add a sentence, a heading or an item that is not there, and you may not reword one. '
+        + 'What you change is the SHAPE: pick the ONE sentence that is the point of the piece and make it a pull quote; '
+        + 'turn a run of short instructions or a list into steps; put a warning, a rule or a must-not into a note with tone warn; '
+        + 'make a line that introduces what follows into a heading; leave everything else as text. '
+        + 'At most one pull quote. Keep the original order.',
+    },
+    {
+      role: 'user',
+      content: `The lesson is called "${title}". Lay this out. Answer with the JSON only.
+
+${asText.slice(0, 9000)}`,
+    },
+  ], true, 4000);
+
+  const got = objectIn(raw) as { blocks?: unknown[] };
+  return got?.blocks || [];
+}

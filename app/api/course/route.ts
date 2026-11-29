@@ -14,8 +14,10 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 import { DEALER_ID, SUPABASE_ANON, SUPABASE_URL } from '@/lib/config';
-import { shapeCourse, thinkConfigured, writeLesson } from '@/lib/think';
+import { designLesson, shapeCourse, thinkConfigured, writeLesson } from '@/lib/think';
 import { blocksFromCsv, blocksFromText, cleanBlocks } from '@/lib/blocks';
+import { BUCKET } from '@/lib/config';
+import { adultGenerateStill, adultImageConfigured } from '@/lib/providers';
 import { blocksFromDocx } from '@/lib/docx';
 
 export const runtime = 'nodejs';
@@ -48,6 +50,29 @@ async function whoIsAsking(req: Request): Promise<SupabaseClient | NextResponse>
     .eq('user_id', user.id).eq('dealer_id', DEALER_ID).maybeSingle();
   if (!member) return no('This login is not on the studio account, so nothing was done.', 403);
   return db;
+}
+
+function slug(s: string): string {
+  return (s || 'cover').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'cover';
+}
+
+/** Their picture into our bucket, written as the caller, and served
+ *  resized - a cover is looked at small far more often than large. */
+async function keep(db: SupabaseClient, url: string, label: string): Promise<string | null> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const kind = (res.headers.get('content-type') || 'image/png').split(';')[0].trim();
+    const ext = kind.includes('png') ? 'png' : kind.includes('webp') ? 'webp' : 'jpg';
+    const path = `${DEALER_ID}/courses/${slug(label)}-${Date.now()}.${ext}`;
+    const { error } = await db.storage.from(BUCKET).upload(path, bytes, { contentType: kind, upsert: true });
+    if (error) return null;
+    const full = db.storage.from(BUCKET).getPublicUrl(path).data.publicUrl;
+    return `${full.replace('/storage/v1/object/public/', '/storage/v1/render/image/public/')}?width=1000&quality=76`;
+  } catch {
+    return null;
+  }
 }
 
 export async function POST(req: Request) {
@@ -268,6 +293,107 @@ export async function POST(req: Request) {
        * already edited, without showing them first, is the kind of help
        * nobody asks for twice. */
       return NextResponse.json({ blocks: clean });
+    }
+
+    /* -------------------------------------------- lay a lesson out properly
+     *
+     * "now I need to see it and make it polish with graphic design."
+     *
+     * A document imported from a Doc or a Sheet arrives as one shape:
+     * paragraphs. All of it is text, so all of it looks the same, so none
+     * of it carries any weight - the line that matters reads exactly like
+     * the line that does not.
+     *
+     * This changes the SHAPE and nothing else. Every sentence he wrote
+     * survives; what changes is which of them is a heading, which run is
+     * a numbered list, which warning sits in a box, and which single line
+     * is set large as the point of the lesson. The model is told, in as
+     * many words, that inventing a sentence is the one thing it must not
+     * do - because a course that quietly grows paragraphs nobody wrote is
+     * a course he cannot stand behind.
+     */
+    if (doing === 'design') {
+      const lessonId = String(body.lesson_id || '').trim();
+      if (!lessonId) return no('Which lesson?');
+
+      const { data: lesson } = await db
+        .from('adult_lessons').select('id, title, summary, blocks').eq('id', lessonId).maybeSingle();
+      if (!lesson) return no('That lesson is not on this account.');
+
+      const have = cleanBlocks(lesson.blocks);
+      if (!have.length) return no('There is nothing in that lesson to lay out yet.');
+
+      const asText = have.map((b) => {
+        if (b.type === 'heading') return `[heading] ${b.text}`;
+        if (b.type === 'steps') return b.items.map((i) => `- ${i}`).join('\n');
+        if (b.type === 'table') return `[table] ${[b.head.join(' | '), ...b.rows.map((r) => r.join(' | '))].join('\n')}`;
+        if (b.type === 'image') return `[image] ${b.url}`;
+        return b.text;
+      }).join('\n\n');
+
+      const shaped = cleanBlocks(await designLesson(String(lesson.title || ''), asText));
+      if (!shaped.length) return no('What came back could not be laid out. Press it again.');
+
+      /* A LAYOUT THAT LOST HALF THE WORDS IS NOT A LAYOUT.
+       *
+       * Counted rather than trusted: if the shaped version is much
+       * shorter than what went in, something was dropped, and silently
+       * replacing his writing with two thirds of his writing is the worst
+       * thing this could do. */
+      const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
+      const before = words(asText);
+      const after = words(shaped.map((b) => (
+        b.type === 'steps' ? b.items.join(' ')
+          : b.type === 'table' ? [...b.head, ...b.rows.flat()].join(' ')
+            : b.type === 'image' ? ''
+              : b.text
+      )).join(' '));
+
+      if (after < before * 0.75) {
+        return no(
+          `The layout came back with ${after} words where the lesson has ${before}, so something was dropped. Nothing was changed - press it again.`,
+          502,
+        );
+      }
+
+      return NextResponse.json({ blocks: shaped, before, after });
+    }
+
+    /* ----------------------------------------------------------- a cover
+     *
+     * A course with no picture on it looks like a draft, whatever is
+     * inside it. Drawn from its own title and its own opening lines, so
+     * it is about this course rather than about courses in general.
+     */
+    if (doing === 'cover') {
+      const courseId = String(body.course_id || '').trim();
+      if (!courseId) return no('Which course?');
+      if (!adultImageConfigured()) {
+        return no('This deployment has no provider key, so no cover could be drawn. Add SPICYAPI_KEY in Vercel and redeploy.');
+      }
+
+      const { data: course } = await db
+        .from('adult_courses').select('id, title, description').eq('id', courseId).maybeSingle();
+      if (!course) return no('That course is not on this account.');
+
+      const about = String(course.description || '').replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').slice(0, 400);
+      const made = await adultGenerateStill({
+        prompt:
+          `Cover art for a course called "${course.title}". ${about} `
+          + 'A still life or a setting, no people and no faces, no text and no lettering of any kind. '
+          + 'Rich low light, deep shadows, one warm gold accent, shot on a long lens with a shallow depth of field. '
+          + 'Editorial, expensive, understated.',
+        aspectRatio: '16:9',
+      });
+
+      const url = await keep(db, made.url, `cover_${course.title}`);
+      if (!url) return no('The cover was drawn but could not be saved.', 502);
+
+      const { error: saveErr } = await db
+        .from('adult_courses').update({ cover_url: url, updated_at: new Date().toISOString() }).eq('id', courseId);
+      if (saveErr) return no(`The cover was drawn but could not be put on the course: ${saveErr.message}`, 502);
+
+      return NextResponse.json({ cover_url: url });
     }
 
     return no('The studio asked for something this route does not do.');

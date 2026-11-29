@@ -193,6 +193,14 @@ export const shapeIt = (courseId: string) =>
 export const writeIt = (lessonId: string) =>
   ask<{ blocks: Block[] }>({ doing: 'write', lesson_id: lessonId });
 
+/** The same words, in the right shapes. */
+export const designIt = (lessonId: string) =>
+  ask<{ blocks: Block[]; before: number; after: number }>({ doing: 'design', lesson_id: lessonId });
+
+/** A picture for the front of it. */
+export const shootCover = (courseId: string) =>
+  ask<{ cover_url: string }>({ doing: 'cover', course_id: courseId });
+
 /** A file he already has, turned into blocks. */
 export async function readFile(file: File): Promise<{ blocks: Block[]; source_name: string }> {
   const jwt = await token();
