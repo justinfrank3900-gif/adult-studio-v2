@@ -294,6 +294,49 @@ export async function adultAddCharacterView(characterId: string, spicyUrl: strin
  * registered character the character video model is used instead, which is
  * the only way a face survives motion.
  */
+/**
+ * The moves their video model will take, asked of them rather than
+ * written down here.
+ *
+ * `action` is NOT a free text field. It is one of a fixed set, and
+ * anything else comes back "Unknown action: ... See GET
+ * /v1/videos/actions" - which is what happened when a sentence somebody
+ * typed about a scene was posted into it.
+ *
+ * Asked at run time on purpose: a list of their moves hard-coded into a
+ * build is a list that is wrong the first time they add one, and the
+ * endpoint exists precisely so nobody has to keep one.
+ */
+export async function adultVideoActions(): Promise<{ id: string; label: string }[]> {
+  if (!adultVideoConfigured()) return [];
+  const res = await fetch(`${videoBase()}/videos/actions`, {
+    headers: { Authorization: `Bearer ${videoKey()}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) return [];
+  const text = await res.text();
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { return []; }
+
+  const rows = Array.isArray(body)
+    ? body
+    : ((body as { data?: unknown[]; actions?: unknown[] })?.data
+      || (body as { actions?: unknown[] })?.actions
+      || []);
+
+  const out: { id: string; label: string }[] = [];
+  for (const r of rows as unknown[]) {
+    if (typeof r === 'string') { out.push({ id: r, label: r.replace(/[_-]+/g, ' ') }); continue; }
+    if (r && typeof r === 'object') {
+      const o = r as Record<string, unknown>;
+      const id = String(o.id || o.action || o.name || o.slug || '');
+      if (!id) continue;
+      out.push({ id, label: String(o.label || o.title || o.name || id).replace(/[_-]+/g, ' ') });
+    }
+  }
+  return out;
+}
+
 export async function adultGenerateVideo(opts: {
   prompt: string;
   character?: string | null;

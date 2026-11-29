@@ -22,7 +22,7 @@ import { Area, Empty, Pick, Row, Says, Working } from './parts';
 import {
   addTake, keepStill, loadTakes, removeTake, saveTake, seedOf,
 } from '@/lib/data';
-import { make } from '@/lib/generate';
+import { make, videoActions } from '@/lib/generate';
 import type { Library } from './Studio';
 import type { Shoot, Take } from '@/lib/types';
 import { DEMO, demoTakes } from '@/lib/demo';
@@ -154,6 +154,14 @@ function TakeCard({ lib, shoot, take, n, opensOn, onChanged }: {
   const [seconds, setSeconds] = useState('5');
   const [busy, setBusy] = useState<string | null>(null);
   const [says, setSays] = useState<string | null>(null);
+  /* THE MOVES THEIR MODEL KNOWS, ASKED OF THEM.
+   *
+   * `action` is not a free text field - it takes one of a fixed set, and
+   * a sentence posted into it comes back "Unknown action". Which is
+   * exactly what used to happen, because what he typed about the scene
+   * was being sent as the action AND as the prompt. */
+  const [moves, setMoves] = useState<{ id: string; label: string }[]>([]);
+  const [move, setMove] = useState('');
 
   const set = lib.sets.find((s) => s.id === shoot.scene_id) || null;
   const wearing = lib.outfits.find((o) => o.id === outfit) || null;
@@ -233,6 +241,12 @@ function TakeCard({ lib, shoot, take, n, opensOn, onChanged }: {
     } finally { setBusy(null); }
   };
 
+  useEffect(() => {
+    let gone = false;
+    void videoActions().then((got) => { if (!gone) setMoves(got); });
+    return () => { gone = true; };
+  }, []);
+
   const rollClip = async () => {
     const from = take.ends_on_frame_url;
     if (!from) { setSays('Shoot the frame first. The clip is made from it.'); return; }
@@ -246,7 +260,9 @@ function TakeCard({ lib, shoot, take, n, opensOn, onChanged }: {
         seed_url: from,
         duration: Math.min(30, Math.max(2, Number(seconds) || 5)),
         label: `${shoot.name || 'take'}_${n}_clip`,
-        action: note.trim() || null,
+        /* Only ever one of theirs. What he typed is already in the
+         * prompt; sending it here as well was the refusal. */
+        action: move || null,
       });
       await saveTake(take.id, { video_url: made.url, status: 'ready', error: null });
       await onChanged();
@@ -323,6 +339,20 @@ function TakeCard({ lib, shoot, take, n, opensOn, onChanged }: {
             >
               {['5', '10', '15', '20', '30'].map((s) => <option key={s} value={s}>{s} seconds</option>)}
             </select>
+            {moves.length ? (
+              <select
+                value={move}
+                onChange={(e) => setMove(e.target.value)}
+                style={{
+                  background: T.ink, color: T.text, border: `1px solid ${T.line}`,
+                  borderRadius: 999, padding: '12px 15px', fontSize: 14, fontFamily: 'inherit',
+                  maxWidth: 220,
+                }}
+              >
+                <option value="">No set move</option>
+                {moves.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+            ) : null}
             <Btn kind="quiet" onClick={drop} disabled={busy !== null}>Remove take</Btn>
           </Row>
 
@@ -338,12 +368,27 @@ function TakeCard({ lib, shoot, take, n, opensOn, onChanged }: {
           {take.error && !says ? <Says text={take.error} /> : null}
 
           {take.video_url ? (
-            <video
-              src={take.video_url}
-              controls
-              playsInline
-              style={{ width: '100%', maxWidth: 320, borderRadius: 12, border: `1px solid ${T.line}`, display: 'block' }}
-            />
+            <>
+              <div style={{
+                fontSize: 12, fontWeight: 700, letterSpacing: '0.14em',
+                color: T.gold, textTransform: 'uppercase', marginBottom: 8,
+              }}>
+                The take
+              </div>
+              <video
+                src={take.video_url}
+                controls
+                playsInline
+                style={{ width: '100%', maxWidth: 320, borderRadius: 12, border: `1px solid ${T.line}`, display: 'block' }}
+              />
+              <a
+                href={take.video_url}
+                download
+                style={{ display: 'inline-block', marginTop: 8, fontSize: 13, color: T.textDim }}
+              >
+                Download it
+              </a>
+            </>
           ) : null}
         </div>
       </div>

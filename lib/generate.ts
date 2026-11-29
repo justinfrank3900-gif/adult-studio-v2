@@ -63,3 +63,21 @@ export async function registerCharacter(name: string, spicyUrls: string[]): Prom
   if (!res.ok) throw new Error((said?.error as string) || `She could not be registered (${res.status}).`);
   return String(said?.character || '');
 }
+
+/** The moves the video model knows. Empty where the provider will not
+ *  say, which simply means no picker is offered. */
+export async function videoActions(): Promise<{ id: string; label: string }[]> {
+  try {
+    const jwt = await token();
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${jwt}` },
+      body: JSON.stringify({ what: 'actions' }),
+    });
+    if (!res.ok) return [];
+    const said = await res.json() as { actions?: { id: string; label: string }[] };
+    return said.actions || [];
+  } catch {
+    return [];
+  }
+}

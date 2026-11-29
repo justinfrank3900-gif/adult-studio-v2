@@ -21,7 +21,7 @@ import { NextResponse } from 'next/server';
 import { BUCKET, DEALER_ID, SUPABASE_ANON, SUPABASE_URL } from '@/lib/config';
 import {
   adultAddCharacterView, adultGenerateStill, adultGenerateVideo, adultImageConfigured,
-  adultMakeCharacter, adultVideoConfigured,
+  adultMakeCharacter, adultVideoActions, adultVideoConfigured,
 } from '@/lib/providers';
 
 export const runtime = 'nodejs';
@@ -108,6 +108,12 @@ export async function POST(req: Request) {
       if (!id || !url) return no('Which character, and which picture?');
       await adultAddCharacterView(id, url, label);
       return NextResponse.json({ ok: true });
+    }
+
+    /* Which moves their video model knows. Asked of them, never guessed:
+     * `action` takes one of a fixed set and nothing else. */
+    if (what === 'actions') {
+      return NextResponse.json({ actions: await adultVideoActions() });
     }
 
     if (what === 'clip') {
